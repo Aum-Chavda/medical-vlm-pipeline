@@ -1,0 +1,11 @@
+transformers
+Pillow
+bitsandbytes
+accelerate
+groq
+fastapi
+uvicorn
+python-multipart
+celery
+redis
+streamlit
