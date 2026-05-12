@@ -1,53 +1,92 @@
+ 
+import os
+# Hack 1: Prevent 'Parking Lot' fragmentation
+# 'expandable_segments' allows PyTorch to use memory in smaller, flexible chunks
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from PIL import Image
 
-# 1. Define the exact model and the specific stable version (revision)
-model_id = "vikhyatk/moondream2"
-stable_version = "2024-08-26"
+class MedicalVLM:
+    def __init__(self):
+        # 1. Reset peak stats at the very start of the object's life
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
 
-print("1. Initializing Tokenizer (The Translator)...")
-# The tokenizer translates English words into numbers the AI can process.
-tokenizer = AutoTokenizer.from_pretrained(model_id, revision=stable_version)
+        self.model_id = "vikhyatk/moondream2"
+        self.stable_version = "2024-08-26"
 
-print("2. Loading Moondream2 in FP16 (3.6GB VRAM Mode)...")
-# We use the AutoModelForCausalLM Class blueprint to build our model Object.
-model = AutoModelForCausalLM.from_pretrained(
-    model_id,
-    trust_remote_code=True,         # Allows the author's custom architecture to run
-    revision=stable_version,        # Locks in a specific, unbroken version of the code
-    torch_dtype=torch.float16,      # The New Hack: Forces 16-bit math to fit in 4GB VRAM
-    device_map={"": "cuda"}         # Forces the Object directly onto your NVIDIA GPU
-)
-print("Model loaded successfully into VRAM!")
+        print("1. Initializing Tokenizer...")
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            self.model_id,
+            revision=self.stable_version,
+        )
 
-def analyze_image(image_path):
-    """
-    This function takes an image path, converts the image into numbers,
-    and asks the AI model Object to analyze it using its built-in Methods.
-    """
-    print(f"Analyzing {image_path}...")
-    
-    # Create an Image Object using the Pillow (PIL) library
-    image = Image.open(image_path)
-    
-    # Tell the model Object to execute its 'encode_image' method
-    enc_image = model.encode_image(image)
-    
-    prompt = "Describe the anatomical structures and any visible anomalies."
-    
-    # Tell the model Object to execute its 'answer_question' method
-    return model.answer_question(enc_image, prompt, tokenizer)
+        print("2. Loading Model...")
+        self.model = AutoModelForCausalLM.from_pretrained(
+            self.model_id,
+            trust_remote_code=True,
+            revision=self.stable_version,
+            torch_dtype=torch.float16,
+            device_map={"": "cuda"},
+        )
 
-# --- TESTING BLOCK ---
+        # 2. Monitor memory immediately after the 'Blueprint' is loaded into VRAM
+        self.report_memory("After Loading Model")
+
+    def report_memory(self, stage_name):
+        if torch.cuda.is_available():
+            allocated = torch.cuda.memory_allocated() / 1024**2
+            reserved = torch.cuda.memory_reserved() / 1024**2
+            wasted = reserved - allocated  # <--- This is your "Reserved Unallocated"
+        else:
+            allocated = 0.0
+            reserved = 0.0
+            wasted = 0.0
+
+        print(f"--- {stage_name} ---")
+        print(f"Used by AI: {allocated:.2f} MB")
+        print(f"Reserved:   {reserved:.2f} MB")
+        print(f"WASTED:     {wasted:.2f} MB")  # This should be as close to 0 as possible
+
+    def analyze_image(self, image_path):
+        image = Image.open(image_path)
+
+        with torch.no_grad():
+            enc_image = self.model.encode_image(image)
+            result = self.model.answer_question(enc_image, "Analyze.", self.tokenizer)
+
+        # Hack 2: The Manual Flush
+        # 1. Delete temporary math tensors
+        del enc_image
+        # 2. Force PyTorch to release 'Reserved' memory back to Ubuntu
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        self.report_memory("Post-Inference (After Flush)")
+        return result
+
 if __name__ == "__main__":
     from PIL import ImageDraw
-    # Generate a dummy image to test the pipeline
-    img = Image.new('RGB', (224, 224), color='black')
-    d = ImageDraw.Draw(img)
-    d.text((10,10), "Test Medical Scan", fill="white")
-    img.save("test_scan.jpg")
     
+    # --- STEP A: Create the physical image file ---
+    print("Creating test image...")
+    # Create a 224x224 pixel black square
+    img = Image.new('RGB', (224, 224), color='black')
+    
+    # Use the 'Draw' tool to write text on the image
+    d = ImageDraw.Draw(img)
+    d.text((10, 10), "Test Medical Scan - Ubuntu", fill="white")
+    
+    # Save it to your current folder
+    img.save("test_scan.jpg")
+    print("✅ Image 'test_scan.jpg' generated in your folder.")
+
+    # --- STEP B: Initialize the AI Object ---
+    vision_ai = MedicalVLM()
+    
+    # --- STEP C: Run the analysis ---
     print("\n--- Running Inference Test ---")
-    result = analyze_image("test_scan.jpg")
-    print(f"RESULT: {result}")
+    result = vision_ai.analyze_image("test_scan.jpg")
+    
+    print(f"\nAI ANALYSIS RESULT: {result}")
